@@ -1,0 +1,23 @@
+# SESSION
+- **Motive:** Voice-only PWA for Indian railway PA filtering + EV street safety via Bluetooth earphones (Scaler x Wispr Flow Hackathon).
+- **Completed:** `src/data/mockData.js`, `api/{stt,extract,tts}.js` + `api/_lib/*`, `vercel.json`, `src/lib/{audioEngine,demoSynth}.js`.
+- **Completed:** `src/App.jsx`, `src/components/DemoDrawer.jsx`, `src/lib/controller.js`, `src/lib/{fsm,phrases,words,announcements,api}.js` (hi/en/te/mr).
+- **Completed:** `.gitignore` excludes `.env`, `.env.*`, `api_key/`, `packages/`, `*.dmg`.
+- **Completed:** PNG icons (180/192/512) in `public/`, `apple-touch-icon` in `index.html`, PNG manifest + precache in `vite.config.js`.
+- **Completed:** "Chadh gaye?" fires 5 s after an `arriving` announcement finishes speaking.
+- **Completed:** 2-fail choice prompt while choosing/confirming a train ("Pehli ya doosri?"); watch states still read the list.
+- **Verified:** `npm run build` passes; `npx oxlint src api` clean.
+- **Verified:** Offline Node checks: Telugu replies, 2-fail prompt, overlap detection, countdown silence, off-route station, EV rising/steady + 5 s cooldown.
+- **Stopped At:** Pre-deploy fixes done; UI/audio flow never confirmed in a browser; nothing committed or deployed.
+- **Next Exact Step:** Run `vercel dev` with keys set, tap the mic and every DemoDrawer button, fix what breaks.
+- **Blockers/Decisions:** "Chadh gaye?" needs a spoken `arriving` result with no countdown; no DemoDrawer clip reliably produces one.
+- **Blockers/Decisions:** Overlap silence relies on STT catching both train names; untested with real audio.
+- **Blockers/Decisions:** BLUEPRINT "check list every 60s" is not implemented.
+- **Blockers/Decisions:** No live Sarvam/Groq calls yet; `npm run dev`/`preview` do not serve `/api/*`.
+- **Blockers/Decisions:** Not phone/earphone tested (chime, mic, TTS, Media Session, Wake Lock); audio thresholds need tuning.
+- **Blockers/Decisions:** Earlier headless Chrome check never produced valid results; its rerun was denied by the user.
+- **Blockers/Decisions:** In-train station and platform-switch alerts are parsed on-device; demo PA with no trip defaults to Borivali Fast.
+- **Blockers/Decisions:** Traffic hum toggle may need two presses after Enter station resets audio (`humming` flag in `controller.js`).
+- **Blockers/Decisions:** `public/favicon.svg` looks like the stock Vite logo (still the tab icon).
+- **Blockers/Decisions:** `openai/gpt-oss-120b`, `saaras:v4`, `bulbul:v3` (`priya`) replace BLUEPRINT models; override via `GROQ_LLM_MODEL`, `SARVAM_STT_MODEL`, `SARVAM_TTS_MODEL`, `SARVAM_TTS_SPEAKER`.
+- **Blockers/Decisions:** `/api/*` has no auth or rate limit.
