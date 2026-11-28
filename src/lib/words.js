@@ -20,3 +20,26 @@ export function hasWord(text, list) {
 
 export const isYes = (text) => hasWord(text, YES);
 export const isNo = (text) => hasWord(text, NO);
+
+// Marathi/Hindi speed words -> "fast"/"slow" (Latin) or फास्ट/स्लो (Devanagari).
+// "जल्द" (soon) is deliberately not mapped: PAs say it all the time.
+const speedWord = (words) => new RegExp(`(?<![\\p{L}\\p{M}])(?:${words})(?![\\p{L}\\p{M}])`, 'giu');
+const SPEEDS = [
+  [speedWord('jalad|jalada'), 'fast'],
+  [speedWord('जलद'), 'फास्ट'],
+  [speedWord('dhimi|dheemi|dhimee|dhima|dheema|dhimya|sadhi|saadhi'), 'slow'],
+  [speedWord('धीमी|धिमी|धीमा|धीम्या|साधी'), 'स्लो'],
+];
+
+export const normalizeSpeed = (text) => SPEEDS.reduce(
+  (out, [re, to]) => out.replace(re, to),
+  String(text).normalize('NFC'),
+);
+
+export const FAST = /fast|phast|फास्ट|फ़ास्ट|ఫాస్ట్|ஃபாஸ்ட்/i;
+export const SLOW = /slow|sadharan|ordinary|स्लो|साधारण|స్లో|ஸ்லோ/i;
+
+export function speedOf(text) {
+  const t = normalizeSpeed(text || '');
+  return FAST.test(t) ? 'fast' : SLOW.test(t) ? 'slow' : null;
+}

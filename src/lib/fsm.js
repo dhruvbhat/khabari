@@ -5,7 +5,7 @@
 
 import { MOCK_TRAINS, MOCK_ORDERS, findTrainById, findTrainByNumber } from '../data/mockData.js';
 import { normLang, say, trainName } from './phrases.js';
-import { hasWord, isYes, isNo, wordCount, wordsOf } from './words.js';
+import { hasWord, isYes, isNo, wordCount, wordsOf, normalizeSpeed, speedOf } from './words.js';
 
 export const STATES = {
   IDLE:           'IDLE',
@@ -23,12 +23,12 @@ export function phoneticKey(str) {
     .toLowerCase()
     .normalize('NFC')
     .replace(/\u200c|\u200d/g, '')
-    .replace(/[^a-z0-9_\s\p{Script=Devanagari}\p{Script=Telugu}\p{Script=Tamil}]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, ' ')
     .replace(/aa/g, 'a')
     .replace(/ee/g, 'i')
     .replace(/oo/g, 'u')
     .replace(/ph/g, 'f')
-    .replace(/(.)\1+/g, '$1')
+    .replace(/(\p{L})\1+/gu, '$1')
     .trim()
     .replace(/\s+/g, ' ');
 }
@@ -59,9 +59,14 @@ function scoreAlias(qk, alias) {
 }
 
 const MATCH_THRESHOLD = 0.65;
-const FAST = /fast|phast|फास्ट|फ़ास्ट|जलद|ఫాస్ట్/i;
-const SLOW = /slow|sadharan|ordinary|स्लो|साधारण|धीमी|धिमी|స్లో/i;
-const BORIVALI = ['borivali', 'borivli', 'बोरीवली', 'बोरिवली', 'బొరివలి', 'బొరీవలి', 'బోరివలి', 'బోరివలీ'];
+export const CONFIDENT_SCORE = 0.8; // below this the pan-India resolver is asked
+
+// Destinations that run both fast and slow locals
+const SPLIT_DESTINATIONS = {
+  borivali: ['borivali', 'borivli', 'बोरीवली', 'बोरिवली', 'బొరివలి', 'బొరీవలి', 'బోరివలి', 'బోరివలీ'],
+  churchgate: ['churchgate', 'church gate', 'चर्चगेट', 'చర్చ్‌గేట్'],
+  csmt: ['csmt', 'cst', 'सीएसएमटी', 'सीएसटी', 'సీఎస్ఎంటీ'],
+};
 
 // Words that describe a train but do not identify it
 const TYPE_WORDS = ['express', 'exp', 'train', 'local', 'mail', 'एक्सप्रेस', 'एक्स', 'ट्रेन', 'गाड़ी', 'गाडी', 'लोकल',
@@ -110,9 +115,9 @@ export function matchTrain(query) {
     return t ? { train: t, score: 1.0, tie: false } : null;
   }
 
-  // Marathi/Hindi "fast"/"slow" synonyms map onto the Devanagari aliases
-  const qk = phoneticKey(query.replace(/जलद/g, 'फास्ट').replace(/धीमी|धिमी/g, 'स्लो'));
-  const results = MOCK_TRAINS.map((train) => {
+  const speed = speedOf(query);
+  const qk = phoneticKey(normalizeSpeed(query));
+  const results = MOCK_TRAINS.filter((train) => !speed || !train.subtype || train.subtype === speed).map((train) => {
     const aliases = [...Object.values(train.aliases).flat(), train.name, train.number].filter(Boolean);
     // Compare identifying words only, so "Pune Express" cannot match "Chennai Express"
     return { train, score: Math.max(...aliases.map((a) => scoreAlias(coreOf(qk), coreOf(phoneticKey(a))))) };
@@ -123,11 +128,47 @@ export function matchTrain(query) {
   return { train: top.train, score: top.score, tie: !!second && top.score - second.score < 0.05 };
 }
 
-/** True when Borivali is named without saying fast or slow. */
+/** Destination key when it is named without saying fast or slow, else null. */
 export function needsFastSlowClarification(query) {
-  if (!query || FAST.test(query) || SLOW.test(query)) return false;
-  const q = phoneticKey(query);
-  return BORIVALI.some((d) => q.includes(phoneticKey(d)));
+  if (!query || speedOf(query) || /\d{5}|express|एक्सप्रेस/i.test(query)) return null;
+  const q = ` ${phoneticKey(query)} `;
+  return Object.keys(SPLIT_DESTINATIONS).find((key) =>
+    SPLIT_DESTINATIONS[key].some((d) => q.includes(` ${phoneticKey(d)} `))) ?? null;
+}
+
+// ─── Trips built from the pan-India resolver ─────────────────────────────────
+const SCRIPTS = { devanagari: /\p{Script=Devanagari}/u, telugu: /\p{Script=Telugu}/u, tamil: /\p{Script=Tamil}/u };
+const SPEED_LABEL = { fast: ['Fast', 'फास्ट', 'ఫాస్ట్'], slow: ['Slow', 'स्लो', 'స్లో'] };
+
+/** Mock train that the resolver result refers to, if any. */
+function mockFor(res, subtype) {
+  if (res.trainNumber) return findTrainByNumber(res.trainNumber);
+  if (!subtype) return null;
+  const names = [res.canonicalName, res.stationCode].filter(Boolean).map(phoneticKey);
+  return MOCK_TRAINS.find((t) => t.subtype === subtype && names.includes(phoneticKey(t.destination))) ?? null;
+}
+
+export function tripFromResolution(res, subtype = res.subtype) {
+  const [latinSpeed, devSpeed, teSpeed] = SPEED_LABEL[subtype] ?? [];
+  const name = latinSpeed && !speedOf(res.canonicalName) ? `${res.canonicalName} ${latinSpeed}` : res.canonicalName;
+  const all = [res.canonicalName, ...(res.aliases || [])].filter(Boolean);
+  const aliases = { latin: [], devanagari: [], telugu: [], tamil: [], other: [] };
+  for (const alias of all) {
+    const script = Object.keys(SCRIPTS).find((k) => SCRIPTS[k].test(alias))
+      ?? (/\p{Script=Latin}|\d/u.test(alias) ? 'latin' : 'other');
+    aliases[script].push(alias);
+  }
+  // The first alias of a script is what gets spoken, so it carries the speed too
+  for (const [script, label] of [['devanagari', devSpeed], ['telugu', teSpeed]]) {
+    const first = aliases[script][0];
+    if (label && first && !speedOf(first)) aliases[script].unshift(`${first} ${label}`);
+  }
+  return {
+    id: `resolved:${name}`, dynamic: true, kind: res.kind, name, subtype: subtype ?? null,
+    type: res.kind === 'local' ? 'local' : 'express',
+    number: res.trainNumber ?? null, stationCode: res.stationCode ?? null,
+    destination: res.canonicalName, platform: null, delayMinutes: null, stops: [], aliases,
+  };
 }
 
 // ─── "List ke hisaab se" fallback ────────────────────────────────────────────
@@ -175,6 +216,7 @@ export class KhabariFSM {
     this.currentStopIdx     = null;
     this.pendingOrder       = null;
     this.pendingDestination = null;
+    this.pendingResolution  = null;
     this.awaitingBoard      = false;
     this.choices            = null;
   }
@@ -257,24 +299,61 @@ export class KhabariFSM {
     return null;
   }
 
-  _handleOnboarding(t, lang) {
-    let query = t;
-    if (this.pendingDestination && (FAST.test(t) || SLOW.test(t))) {
-      query = `borivali ${FAST.test(t) ? 'fast' : 'slow'}`;
-    }
+  // A miss returns { resolve, fallback }: the caller asks the resolver, then applyResolution().
+  _needResolve(query) {
+    const fuzzy = matchTrain(query);
+    const fallback = dynamicTrain(query) ?? (fuzzy && !fuzzy.tie ? fuzzy.train : null);
+    return { reply: null, urgent: false, nextMode: this.state, resolve: query, fallback };
+  }
 
-    if (needsFastSlowClarification(query)) {
-      this.pendingDestination = 'borivali';
+  _handleOnboarding(t, lang) {
+    const speed = speedOf(t);
+    if (this.pendingResolution && speed && wordCount(t) <= 2) {
+      return this.applyResolution({ ...this.pendingResolution, subtype: speed }, t, lang);
+    }
+    const query = this.pendingDestination && speed && wordCount(t) <= 3 ? `${this.pendingDestination} ${speed}` : t;
+
+    const split = needsFastSlowClarification(query);
+    if (split) {
+      this.pendingDestination = split;
+      this.pendingResolution = null;
       return this._reply(lang, 'fastOrSlow');
     }
 
-    const custom = dynamicTrain(query);
-    const result = matchTrain(query) ?? (custom && { train: custom, tie: false });
-    if (!result) return this.unclear(lang);
-    if (result.tie) return this._reply(lang, 'whichRepeat');
+    const result = matchTrain(query);
+    if (result && result.score >= CONFIDENT_SCORE) {
+      if (result.tie) return this._reply(lang, 'whichRepeat');
+      return this.offer(result.train, lang);
+    }
+    if (wordCount(query) <= 1 && (isYes(query) || isNo(query))) return this.unclear(lang);
+    return this._needResolve(query);
+  }
 
-    this.pendingDestination = null;
-    return this.offer(result.train, lang);
+  /** Act on a resolver result for `query` (ONBOARDING or CONFIRMING). */
+  applyResolution(res, query, language = 'hi') {
+    const lang = normLang(language);
+    if (!res?.recognized || !res.canonicalName) return this.rejectUtterance(lang);
+
+    const subtype = speedOf(query) ?? res.subtype ?? null;
+    const mock = mockFor(res, subtype);
+    if (mock) return this.offer(mock, lang);
+
+    if (res.needsFastSlow && !subtype) {
+      this.pendingResolution = res;
+      this.pendingDestination = null;
+      this.selectedTrain = null;
+      this._go(STATES.ONBOARDING);
+      return this._reply(lang, 'fastOrSlow');
+    }
+    return this.offer(tripFromResolution(res, res.kind === 'express' ? null : subtype), lang);
+  }
+
+  /** Nothing usable was heard. While confirming, the first one re-asks. */
+  rejectUtterance(language = 'hi') {
+    const lang = normLang(language);
+    if (this.state !== STATES.CONFIRMING || this.failCount >= 1) return this.unclear(lang);
+    this.failCount += 1;
+    return this._reply(lang, 'confirm', this._name(lang));
   }
 
   /** Ask the user to confirm a train. */
@@ -282,6 +361,8 @@ export class KhabariFSM {
     this.selectedTrain = train;
     this.failCount = 0;
     this.choices = null;
+    this.pendingDestination = null;
+    this.pendingResolution = null;
     this._go(STATES.CONFIRMING);
     return this._reply(normLang(language), key, trainName(train, normLang(language)));
   }
@@ -298,14 +379,8 @@ export class KhabariFSM {
       return this._reply(lang, 'watching');
     }
     const retry = matchTrain(t);
-    if (retry && !retry.tie) return this.offer(retry.train, lang);
-    const custom = !retry && dynamicTrain(t);
-    if (custom) return this.offer(custom, lang);
-
-    // First unclear answer re-asks; the second goes to the choice prompt
-    if (this.failCount >= 1) return this.unclear(lang);
-    this.failCount += 1;
-    return this._reply(lang, 'confirm', this._name(lang));
+    if (retry && !retry.tie && retry.score >= CONFIDENT_SCORE) return this.offer(retry.train, lang);
+    return this._needResolve(t);
   }
 
   /** Start (or resume) platform watch for a train. */

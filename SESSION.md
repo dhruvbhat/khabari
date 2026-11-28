@@ -1,19 +1,20 @@
 # SESSION
 - **Motive:** Voice-only PWA for Indian railway PA filtering + EV street safety via Bluetooth earphones (Scaler x Wispr Flow Hackathon).
-- **Completed:** v1 app: `src/data/mockData.js`, `api/{stt,extract,tts}.js`, `src/lib/{fsm,controller,audioEngine,demoSynth,phrases}.js`, `App.jsx`, `DemoDrawer.jsx`, PWA icons.
-- **Completed:** `src/lib/wav.js` (new) + `audioEngine.js`: 16 kHz mono WAV capture, calibrated noise floor, sustained-speech trigger without chime.
-- **Completed:** STT always auto-detects; Tamil supported; `[stt]` fallback logs; replies in `userLanguage`, separate from PA language.
-- **Completed:** Chennai Express (12163), Tamil Nadu Express (12621); unlisted spoken trains tracked (`dynamicTrain` in `fsm.js`).
-- **Completed:** Empty transcripts ignored; 60s list-staleness check; reply text scaling; drawer "Last heard", music toggle, Tamil PA clip.
-- **Verified:** `npm run build` passes; `npx oxlint src api` clean; offline Node checks of train matching and speech gate.
-- **Stopped At:** iPhone 15 Pro fixes in the working tree, uncommitted; not tested on device or with live APIs.
-- **Next Exact Step:** Run `vercel dev` (or deploy), test on iPhone 15 Pro with Bluetooth, and read "Last heard" in the demo drawer.
-- **Blockers/Decisions:** Gate thresholds in `createSpeechGate` are estimates; need real-device tuning.
-- **Blockers/Decisions:** Loudspeaker background music can trigger captures; pause it when testing laptop announcements.
-- **Blockers/Decisions:** 60s list is read once per trip, only if no PA about the train was heard.
-- **Blockers/Decisions:** Unlisted trains need a type word, Rajdhani/Shatabdi/Duronto or a 5-digit number; no stops/platform data; cross-script PA matches only by number.
-- **Blockers/Decisions:** Tamil STT/TTS untested; Tamil is a PA language only, not a reply language.
-- **Blockers/Decisions:** "Chadh gaye?" needs an `arriving` result with no countdown; no demo clip reliably produces one.
+- **Completed:** v1 app + iPhone WAV/Tamil fixes (committed): `mockData.js`, `api/{stt,extract,tts}.js`, `src/lib/{fsm,controller,audioEngine,wav,demoSynth,phrases}.js`, `App.jsx`, `DemoDrawer.jsx`, PWA icons.
+- **Completed:** Pan-India resolver: `resolve` action (`api/extract.js`, `api/_lib/{resolve,groq}.js`), `src/lib/resolver.js`, `applyResolution`/`tripFromResolution` in `fsm.js`.
+- **Completed:** Churchgate Fast, CSMT Fast/Slow added; jalad/dhimi/साधी mapped via `normalizeSpeed` in `words.js`.
+- **Completed:** Skipped-stop false overlap fix (`_lib/overlap.js`, extract prompt); music stays paused during TTS; "Chadh gaye?" via `isArrival` (`announcements.js`).
+- **Completed:** `scripts/verify-all.mjs` 49/49 (Groq mocked); `npm run build` passes; `npx oxlint src api` clean.
+- **Stopped At:** All of this session's changes are uncommitted; not tested in a browser, on device, or with live APIs.
+- **Next Exact Step:** Run `vercel dev`, then in the demo drawer check music pause/resume and "Chadh gaye?", and speak "Vandra slow" and "Sayan" to test the live resolver.
+- **Blockers/Decisions:** Resolver accuracy/latency and LLM overlap detection are untested; test PA texts are handwritten, not from the YouTube audio.
+- **Blockers/Decisions:** Local match score < 0.8 goes to the resolver; if unreachable, the on-device guess is offered for confirmation.
+- **Blockers/Decisions:** "Borivali"/"Churchgate"/"CSMT" without speed ask fast/slow; `cst slow` now means CSMT Slow.
+- **Blockers/Decisions:** Resolved trips have no stops/platform data, so no two-stops-left or off-route alerts.
+- **Blockers/Decisions:** Overlap guard skips sentences about halts/routes and relies on the LLM there.
+- **Blockers/Decisions:** Replies are hi/en/mr/te only; other input languages get the stored reply language.
+- **Blockers/Decisions:** `/api/extract` responses now include `matchesTarget`; `api/_lib` imports `src/lib/words.js` (not yet checked on Vercel).
+- **Blockers/Decisions:** Gate thresholds in `createSpeechGate` need real-device tuning; loudspeaker music can trigger captures.
 - **Blockers/Decisions:** Traffic hum toggle may need two presses after Enter station (`humming` flag in `controller.js`).
 - **Blockers/Decisions:** `openai/gpt-oss-120b`, `saaras:v4`, `bulbul:v3` (`priya`) replace BLUEPRINT models; override via env vars.
 - **Blockers/Decisions:** `/api/*` has no auth or rate limit; `npm run dev`/`preview` do not serve it.

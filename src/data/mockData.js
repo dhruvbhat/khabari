@@ -1,5 +1,5 @@
 // src/data/mockData.js
-// Mock train data for Khabari — 6 Mumbai Western Railway trains + Telangana/Dakshin/Chennai/Tamil Nadu expresses
+// Mock train data for Khabari — Mumbai Western/Central locals + Telangana/Dakshin/Chennai/Tamil Nadu expresses
 // All aliases include Latin, Devanagari, and Telugu script variants.
 
 export const MOCK_TRAINS = [
@@ -120,7 +120,7 @@ export const MOCK_TRAINS = [
     aliases: {
       latin: [
         "churchgate slow", "churchgate slow local", "slow churchgate",
-        "cst slow", "church gate slow", "charchgate slow",
+        "church gate slow", "charchgate slow",
         "churchgate sadharan", "churchgate sl"
       ],
       devanagari: [
@@ -130,6 +130,60 @@ export const MOCK_TRAINS = [
       telugu: [
         "చర్చ్‌గేట్ స్లో", "చర్చ్‌గేట్ స్లో లోకల్", "చర్చ్‌గేట్ స్లో"
       ]
+    }
+  },
+  {
+    id: "churchgate_fast",
+    type: "local",
+    subtype: "fast",
+    name: "Churchgate Fast",
+    number: null,
+    destination: "Churchgate",
+    line: "Western",
+    platform: 4,
+    delayMinutes: 0,
+    status: "on_time",
+    stops: ["Borivali", "Andheri", "Bandra", "Dadar", "Mumbai Central", "Churchgate"],
+    aliases: {
+      latin: ["churchgate fast", "churchgate fast local", "fast churchgate", "church gate fast", "charchgate fast", "churchgate phast"],
+      devanagari: ["चर्चगेट फास्ट", "चर्चगेट फ़ास्ट", "चर्चगेट फास्ट लोकल"],
+      telugu: ["చర్చ్‌గేట్ ఫాస్ట్"]
+    }
+  },
+  {
+    id: "csmt_fast",
+    type: "local",
+    subtype: "fast",
+    name: "CSMT Fast",
+    number: null,
+    destination: "CSMT",
+    line: "Central",
+    platform: 4,
+    delayMinutes: 0,
+    status: "on_time",
+    stops: ["Kalyan", "Dombivli", "Thane", "Ghatkopar", "Kurla", "Dadar", "Byculla", "CSMT"],
+    aliases: {
+      latin: ["csmt fast", "csmt fast local", "fast csmt", "cst fast", "csmt phast"],
+      devanagari: ["सीएसएमटी फास्ट", "सीएसएमटी फास्ट लोकल", "सीएसटी फास्ट"],
+      telugu: ["సీఎస్ఎంటీ ఫాస్ట్"]
+    }
+  },
+  {
+    id: "csmt_slow",
+    type: "local",
+    subtype: "slow",
+    name: "CSMT Slow",
+    number: null,
+    destination: "CSMT",
+    line: "Central",
+    platform: 1,
+    delayMinutes: 0,
+    status: "on_time",
+    stops: ["Kalyan", "Thakurli", "Dombivli", "Diva", "Mumbra", "Kalwa", "Thane", "Mulund", "Nahur", "Bhandup", "Kanjur Marg", "Vikhroli", "Ghatkopar", "Vidyavihar", "Kurla", "Sion", "Matunga", "Dadar", "Parel", "Currey Road", "Chinchpokli", "Byculla", "Sandhurst Road", "Masjid", "CSMT"],
+    aliases: {
+      latin: ["csmt slow", "csmt slow local", "slow csmt", "cst slow"],
+      devanagari: ["सीएसएमटी स्लो", "सीएसएमटी स्लो लोकल", "सीएसटी स्लो"],
+      telugu: ["సీఎస్ఎంటీ స్లో"]
     }
   },
   {

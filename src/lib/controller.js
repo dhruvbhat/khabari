@@ -5,10 +5,11 @@ import { MOCK_TRAINS, findTrainById } from '../data/mockData.js';
 import { createAudioEngine } from './audioEngine.js';
 import { createDemoSynth, SCENARIOS } from './demoSynth.js';
 import { KhabariFSM, STATES, getListFallback } from './fsm.js';
-import { mentionsTarget, findNextStation, parsePlatformSwitch } from './announcements.js';
+import { mentionsTarget, journeyDecision, isArrival } from './announcements.js';
+import { runUtterance } from './resolver.js';
 import { say as phrase, normLang } from './phrases.js';
 import { wordCount } from './words.js';
-import { transcribe, extract } from './api.js';
+import { transcribe, extract, resolveStation } from './api.js';
 
 const SILENCE_MS = 10000;
 const BOARD_PROMPT_MS = 5000;
@@ -36,6 +37,7 @@ export function createController() {
   let userLanguage = normLang(store('language'));
   let epoch = 0;            // bumps on barge-in/restart so stale network results are dropped
   let sayId = 0;
+  let turnId = 0;           // newest user utterance wins while the resolver is in flight
   let asking = false;       // button pressed: next clip is the user, not the PA
   let speaking = false;
   let capturing = false;
@@ -94,7 +96,9 @@ export function createController() {
       await demo.playChime();
       if (id !== sayId) return;
     }
-    await engine.speak(text, { language: userLanguage, urgent, local });
+    try {
+      await engine.speak(text, { language: userLanguage, urgent, local });
+    } catch { /* settle() must still run so music and mic recover */ }
     if (id !== sayId) return;
     speaking = false;
     settle();
@@ -111,7 +115,7 @@ export function createController() {
   }
 
   function applyMusic() {
-    if (musicPref === false) return demo.pauseMusic();
+    if (speaking || musicPref === false) return demo.pauseMusic();
     if (musicPref || fsm.state === STATES.PLATFORM_WATCH) demo.startMusic();
     else if (fsm.state !== STATES.JOURNEY_WATCH) demo.stopMusic();
     demo.resumeMusic();
@@ -187,18 +191,32 @@ export function createController() {
     else queueAnnouncement(text);
   }
 
-  function handleUser(text, detected) {
+  async function handleUser(text, detected) {
     // One-word answers are too short to switch the reply language on
-    if (USER_LANGS.has(detected) && wordCount(text) >= 2) {
+    const sentence = wordCount(text) >= 2;
+    const heard = USER_LANGS.has(detected) && sentence;
+    if (heard) {
       userLanguage = normLang(detected);
       store('language', userLanguage);
     }
     asking = false;
+    const started = epoch;
+    const turn = ++turnId;
     const before = fsm.state;
-    const { reply, urgent } = fsm.handleUtterance(text, userLanguage);
+    const resolve = async (utterance) => {
+      const result = await resolveStation(utterance, userLanguage);
+      // STT gave no usable language: trust the resolver's
+      if (!heard && sentence && USER_LANGS.has(result.detectedLanguage)) userLanguage = normLang(result.detectedLanguage);
+      return result;
+    };
+    const answer = await runUtterance(fsm, text, () => userLanguage, resolve, {
+      isStale: () => started !== epoch || turn !== turnId,
+      onWait: () => { clearTimeout(timers.silence); engine.setMode('off'); },
+    });
+    if (!answer) return;
     if (before === STATES.CONFIRMING && fsm.state === STATES.PLATFORM_WATCH && !fsm.selectedTrain.dynamic) store('train', fsm.selectedTrain.id);
     if (!fsm.selectedTrain) { seen.clear(); station = null; }
-    speak(reply, { urgent });
+    speak(answer.reply, { urgent: answer.urgent });
   }
 
   function queueAnnouncement(text) {
@@ -224,50 +242,37 @@ export function createController() {
     }
     if (started !== epoch || fsm.state !== STATES.PLATFORM_WATCH) return;
     seen.add(text);
-    if (!result.spokenReply) return;
 
-    fsm.recordAnnouncement(result, result.spokenReply);
-    const spoken = speak(result.spokenReply, { urgent: result.urgent, chime: !result.urgent });
-    // Count the delay from the end of the speech so the prompt never cuts it off
-    if (result.status === 'arriving' && !result.time) {
-      spoken.then(() => { if (started === epoch) armBoardPrompt(); });
+    let spoken = Promise.resolve();
+    if (result.spokenReply) {
+      fsm.recordAnnouncement(result, result.spokenReply);
+      spoken = speak(result.spokenReply, { urgent: result.urgent, chime: !result.urgent });
     }
+    // A repeat stays silent but still counts as an arrival.
+    // The delay starts after the speech so the prompt never cuts it off.
+    if (isArrival(text, result)) spoken.then(() => { if (started === epoch) armBoardPrompt(); });
   }
 
   function armBoardPrompt() {
     clearTimeout(timers.board);
     timers.board = setTimeout(() => {
-      if (fsm.state !== STATES.PLATFORM_WATCH) return;
+      if (fsm.state !== STATES.PLATFORM_WATCH || fsm.awaitingBoard) return;
       if (speaking || capturing) return armBoardPrompt();
       asking = true;
       speak(fsm.askBoarded(userLanguage).reply);
     }, BOARD_PROMPT_MS);
   }
 
-  // Speaks only: platform switch, off-route, two stops left, next stop is the destination.
   function journeyAnnouncement(text) {
     seen.add(text);
-    const train = fsm.selectedTrain;
-    const { destination, stops } = train;
-    const next = findNextStation(text);
-
-    if (!next) {
-      const change = mentionsTarget(text, train) && parsePlatformSwitch(text);
-      if (!change) return;
-      const reply = phrase(userLanguage, 'platformSwitch', destination, change.platform, change.oldPlatform);
-      fsm.recordAnnouncement({ platform: change.platform, status: 'platform_change' }, reply);
-      return speak(reply, { urgent: true });
+    const decision = journeyDecision(text, fsm.selectedTrain, userLanguage);
+    if (decision.station) {
+      station = decision.station;
+      render();
     }
-
-    station = next;
-    render();
-    if (!stops.length) return; // unlisted train: no route to compare against
-    const index = stops.indexOf(next);
-    if (index < 0) return speak(phrase(userLanguage, 'offRoute', destination), { urgent: true });
-    fsm.currentStopIdx = index;
-    const remaining = stops.length - 1 - index;
-    if (remaining === 0) return speak(phrase(userLanguage, 'nextStop', destination), { chime: true });
-    if (remaining === 2) return speak(phrase(userLanguage, 'stopsLeft', remaining, destination), { chime: true });
+    if (decision.index >= 0) fsm.currentStopIdx = decision.index;
+    if (decision.record) fsm.recordAnnouncement(decision.record, decision.reply);
+    if (decision.reply) speak(decision.reply, { urgent: decision.urgent, chime: decision.chime });
   }
 
   // ─── Setup and user actions ────────────────────────────────────────────────
@@ -373,6 +378,7 @@ export function createController() {
     wake();
     interrupt();
     asking = false;
+    seen.clear(); // replaying a drawer clip must be processed again
     const { trainId } = SCENARIOS.find((s) => s.id === id);
     const train = trainId ? findTrainById(trainId) : fsm.selectedTrain || findTrainById('borivali_fast');
     const inTrain = IN_TRAIN.has(id);
