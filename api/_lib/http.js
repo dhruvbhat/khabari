@@ -43,6 +43,7 @@ const LANGS = {
   mr: 'mr', mar: 'mr', marathi: 'mr',
   te: 'te', tel: 'te', telugu: 'te',
   en: 'en', eng: 'en', english: 'en',
+  ta: 'ta', tam: 'ta', tamil: 'ta',
   hinglish: 'hinglish',
 };
 

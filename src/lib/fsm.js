@@ -5,7 +5,7 @@
 
 import { MOCK_TRAINS, MOCK_ORDERS, findTrainById, findTrainByNumber } from '../data/mockData.js';
 import { normLang, say, trainName } from './phrases.js';
-import { hasWord, isYes, isNo, wordCount } from './words.js';
+import { hasWord, isYes, isNo, wordCount, wordsOf } from './words.js';
 
 export const STATES = {
   IDLE:           'IDLE',
@@ -23,7 +23,7 @@ export function phoneticKey(str) {
     .toLowerCase()
     .normalize('NFC')
     .replace(/\u200c|\u200d/g, '')
-    .replace(/[^a-z0-9_\s\p{Script=Devanagari}\p{Script=Telugu}]/gu, ' ')
+    .replace(/[^a-z0-9_\s\p{Script=Devanagari}\p{Script=Telugu}\p{Script=Tamil}]/gu, ' ')
     .replace(/aa/g, 'a')
     .replace(/ee/g, 'i')
     .replace(/oo/g, 'u')
@@ -63,20 +63,59 @@ const FAST = /fast|phast|फास्ट|फ़ास्ट|जलद|ఫాస�
 const SLOW = /slow|sadharan|ordinary|स्लो|साधारण|धीमी|धिमी|స్లో/i;
 const BORIVALI = ['borivali', 'borivli', 'बोरीवली', 'बोरिवली', 'బొరివలి', 'బొరీవలి', 'బోరివలి', 'బోరివలీ'];
 
+// Words that describe a train but do not identify it
+const TYPE_WORDS = ['express', 'exp', 'train', 'local', 'mail', 'एक्सप्रेस', 'एक्स', 'ट्रेन', 'गाड़ी', 'गाडी', 'लोकल',
+  'ఎక్స్ప్రెస్', 'రైలు', 'ట్రైన్', 'எக்ஸ்பிரஸ்', 'விரைவு', 'ரயில்'];
+const typeKeys = () => new Set(TYPE_WORDS.map(phoneticKey));
+const coreOf = (key) => {
+  const skip = typeKeys();
+  return key.split(' ').filter((w) => !skip.has(w)).join(' ');
+};
+
+// ─── Trains outside the mock list ────────────────────────────────────────────
+const clean = (list) => new Set(list.map((w) => w.normalize('NFC')));
+const NOT_KINDS = clean(['train', 'ट्रेन', 'गाड़ी', 'गाडी', 'రైలు', 'ట్రైన్', 'ரயில்']);
+const NAMED = clean(['rajdhani', 'shatabdi', 'duronto', 'राजधानी', 'शताब्दी', 'दुरंतो']);
+const KINDS = clean([...TYPE_WORDS.filter((w) => !NOT_KINDS.has(w.normalize('NFC'))),
+  'fast', 'slow', 'superfast', 'passenger', 'फास्ट', 'स्लो', 'मेल', 'ఫాస్ట్', 'స్లో']);
+const FILLER = clean([...NOT_KINDS, 'my', 'i', 'am', 'is', 'in', 'on', 'the', 'a', 'it', 'its', 'want', 'to', 'go', 'taking', 'track',
+  'meri', 'mera', 'mujhe', 'hai', 'ka', 'ki', 'se', 'jaana', 'jana', 'naa', 'gaadi', 'number',
+  'मेरी', 'मेरा', 'मुझे', 'है', 'माझी', 'आहे', 'నా', 'என்']);
+
+/** Build a trackable train from a spoken name or number that is not in mockData, else null. */
+export function dynamicTrain(query) {
+  const words = wordsOf(query).filter((w) => !FILLER.has(w));
+  const number = words.find((w) => /^\d{5}$/.test(w)) ?? null;
+  const named = words.some((w) => NAMED.has(w))
+    || (words.some((w) => KINDS.has(w)) && words.some((w) => !KINDS.has(w)));
+  if ((!named && !number) || words.length > 6) return null;
+
+  const name = words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+  const skip = typeKeys();
+  const core = words.filter((w) => !skip.has(phoneticKey(w))).join(' ');
+  return {
+    id: `custom:${name}`, dynamic: true, name, number, destination: name,
+    type: words.some((w) => ['local', 'fast', 'slow', 'लोकल'].includes(w)) ? 'local' : 'express',
+    platform: null, delayMinutes: null, stops: [],
+    aliases: { latin: [name, core].filter(Boolean), devanagari: [], telugu: [] },
+  };
+}
+
 /** matchTrain(query) -> { train, score, tie } | null */
 export function matchTrain(query) {
   if (!query || typeof query !== 'string') return null;
-  const numMatch = query.match(/\b1272[13]\b/);
+  const numMatch = query.match(/\b\d{5}\b/);
   if (numMatch) {
     const t = findTrainByNumber(numMatch[0]);
-    if (t) return { train: t, score: 1.0, tie: false };
+    return t ? { train: t, score: 1.0, tie: false } : null;
   }
 
   // Marathi/Hindi "fast"/"slow" synonyms map onto the Devanagari aliases
   const qk = phoneticKey(query.replace(/जलद/g, 'फास्ट').replace(/धीमी|धिमी/g, 'स्लो'));
   const results = MOCK_TRAINS.map((train) => {
     const aliases = [...Object.values(train.aliases).flat(), train.name, train.number].filter(Boolean);
-    return { train, score: Math.max(...aliases.map((a) => scoreAlias(qk, a))) };
+    // Compare identifying words only, so "Pune Express" cannot match "Chennai Express"
+    return { train, score: Math.max(...aliases.map((a) => scoreAlias(coreOf(qk), coreOf(phoneticKey(a))))) };
   }).sort((a, b) => b.score - a.score);
 
   const [top, second] = results;
@@ -96,6 +135,7 @@ export function getListFallback(targetTrain, language = 'hi') {
   const trains = targetTrain
     ? MOCK_TRAINS.filter((t) => t.id === targetTrain.id || t.destination === targetTrain.destination)
     : MOCK_TRAINS;
+  if (!trains.length) return { text: say(language, 'noAnnouncement'), trains };
   const lines = trains.map((t) => {
     const name = trainName(t, language);
     const late = t.delayMinutes > 0 ? say(language, 'listLate', t.delayMinutes) : '';
@@ -192,10 +232,12 @@ export class KhabariFSM {
         : this._reply(lang, 'noAnnouncement');
     }
     if (train && COMMANDS.platform.test(t)) {
+      if ((last?.platform ?? train.platform) == null) return this._reply(lang, 'noAnnouncement');
       return this._reply(lang, 'platformIs', this._name(lang), last?.platform ?? train.platform);
     }
     if (train && COMMANDS.late.test(t)) {
       const delay = last?.delayMinutes ?? train.delayMinutes;
+      if (delay == null) return this._reply(lang, 'noAnnouncement');
       return this._reply(lang, delay > 0 ? 'lateBy' : 'onTime', this._name(lang), delay);
     }
     if (COMMANDS.nextTrain.test(t)) {
@@ -226,7 +268,8 @@ export class KhabariFSM {
       return this._reply(lang, 'fastOrSlow');
     }
 
-    const result = matchTrain(query);
+    const custom = dynamicTrain(query);
+    const result = matchTrain(query) ?? (custom && { train: custom, tie: false });
     if (!result) return this.unclear(lang);
     if (result.tie) return this._reply(lang, 'whichRepeat');
 
@@ -256,6 +299,8 @@ export class KhabariFSM {
     }
     const retry = matchTrain(t);
     if (retry && !retry.tie) return this.offer(retry.train, lang);
+    const custom = !retry && dynamicTrain(t);
+    if (custom) return this.offer(custom, lang);
 
     // First unclear answer re-asks; the second goes to the choice prompt
     if (this.failCount >= 1) return this.unclear(lang);
@@ -303,6 +348,7 @@ export class KhabariFSM {
 
   _nextStopReply(lang) {
     const { stops, destination } = this.selectedTrain;
+    if (!stops.length) return this._reply(lang, 'noAnnouncement');
     const nextIdx = Math.min((this.currentStopIdx ?? 0) + 1, stops.length - 1);
     const remaining = stops.length - 1 - nextIdx;
     if (remaining === 0) return this._reply(lang, 'nextStop', destination);
@@ -378,7 +424,7 @@ export class KhabariFSM {
   end(language = 'hi') {
     const lang = normLang(language);
     const train = this.selectedTrain;
-    const reply = train ? say(lang, 'arrived', this._name(lang), train.destination) : say(lang, 'bye', 'Khabari');
+    const reply = train && !train.dynamic ? say(lang, 'arrived', this._name(lang), train.destination) : say(lang, 'bye', 'Khabari');
     this._go(STATES.ENDED);
     return { reply, urgent: false, nextMode: this.state };
   }

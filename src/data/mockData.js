@@ -1,5 +1,5 @@
 // src/data/mockData.js
-// Mock train data for Khabari — 6 Mumbai Western Railway trains + Telangana/Dakshin expresses
+// Mock train data for Khabari — 6 Mumbai Western Railway trains + Telangana/Dakshin/Chennai/Tamil Nadu expresses
 // All aliases include Latin, Devanagari, and Telugu script variants.
 
 export const MOCK_TRAINS = [
@@ -195,6 +195,44 @@ export const MOCK_TRAINS = [
         "దక్షిణ్ ఎక్స్‌ప్రెస్", "దక్షిణ్ ఎక్స్‌ప్రెస్ రైలు",
         "దక్షిణ్", "12721"
       ]
+    }
+  },
+  {
+    id: "chennai_express",
+    type: "express",
+    subtype: null,
+    name: "Chennai Express",
+    number: "12163",
+    destination: "Chennai",
+    line: "Central",
+    platform: 3,
+    delayMinutes: 0,
+    status: "on_time",
+    stops: ["Dadar", "Kalyan", "Pune", "Solapur", "Wadi", "Guntakal", "Renigunta", "Arakkonam", "Chennai"],
+    aliases: {
+      latin: ["chennai express", "chennai exp", "chennai egmore express", "chenai express", "12163"],
+      devanagari: ["चेन्नई एक्सप्रेस", "चेन्नई एक्स", "चेन्नै एक्सप्रेस", "१२१६३"],
+      telugu: ["చెన్నై ఎక్స్‌ప్రెస్"],
+      tamil: ["சென்னை எக்ஸ்பிரஸ்", "சென்னை விரைவு"]
+    }
+  },
+  {
+    id: "tamil_nadu_express",
+    type: "express",
+    subtype: null,
+    name: "Tamil Nadu Express",
+    number: "12621",
+    destination: "New Delhi",
+    line: "Central",
+    platform: 5,
+    delayMinutes: 0,
+    status: "on_time",
+    stops: ["Chennai", "Vijayawada", "Warangal", "Nagpur", "Bhopal", "Jhansi", "Agra Cantt", "New Delhi"],
+    aliases: {
+      latin: ["tamil nadu express", "tamilnadu express", "tamil nadu exp", "tamilnadu exp", "12621"],
+      devanagari: ["तमिलनाडु एक्सप्रेस", "तमिल नाडु एक्सप्रेस", "तामिळनाडू एक्सप्रेस", "१२६२१"],
+      telugu: ["తమిళనాడు ఎక్స్‌ప్రెస్"],
+      tamil: ["தமிழ்நாடு எக்ஸ்பிரஸ்", "தமிழ்நாடு விரைவு"]
     }
   }
 ];

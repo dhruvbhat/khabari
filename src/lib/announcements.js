@@ -4,13 +4,15 @@
 import { phoneticKey } from './fsm.js';
 import { wordsOf } from './words.js';
 
-const GENERIC = new Set(['fast', 'slow', 'phast', 'express', 'train', 'local', 'naa', 'फास्ट', 'स्लो', 'साधारण', 'నా'].map((w) => phoneticKey(w)));
+const GENERIC = new Set(['fast', 'slow', 'phast', 'express', 'train', 'local', 'naa', 'फास्ट', 'स्लो', 'साधारण', 'నా', 'mail', 'एक्सप्रेस', 'ఎక్స్‌ప్రెస్', 'எக்ஸ்பிரஸ்', 'விரைவு'].map((w) => phoneticKey(w)));
 
 /** True when the transcript names the target's destination, name or number. */
 export function mentionsTarget(transcript, train) {
   const text = phoneticKey(transcript);
   const aliases = [train.destination, train.number, ...Object.values(train.aliases).flat()].filter(Boolean);
   return aliases.some((alias) => {
+    // Unlisted trains can have short names ("Goa Express"): match the whole name too
+    if (train.dynamic && text.includes(phoneticKey(alias))) return true;
     const first = phoneticKey(alias).split(' ').find((w) => !GENERIC.has(w) && w.length >= 4);
     return first && text.includes(first);
   });

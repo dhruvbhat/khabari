@@ -2,11 +2,12 @@
 // Listener pipeline: iOS unlock, raw mic, chime/loudness clip gate, EV whine detector,
 // half-duplex TTS, Media Session, Wake Lock. Audio stays in memory and is never stored.
 
+import { createPcmRecorder } from './wav.js';
+
 const TICK_MS = 50;
 const TTS_TAIL_MS = 350;
 const MIC_CONSTRAINTS = { noiseSuppression: false, echoCancellation: false, autoGainControl: false, channelCount: 1 };
-const CLIP_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'];
-const VOICE_LANG = { hi: 'hi-IN', hinglish: 'hi-IN', mr: 'mr-IN', te: 'te-IN', en: 'en-IN' };
+const VOICE_LANG = { hi: 'hi-IN', hinglish: 'hi-IN', mr: 'mr-IN', te: 'te-IN', ta: 'ta-IN', en: 'en-IN' };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -56,38 +57,54 @@ export function createWhineDetector({ windowMs = 600, minSlope = 150, cooldownMs
   };
 }
 
-// Decides when a clip starts (chime or sustained loud speech) and ends (1.5s drop / 20s).
-export function createSpeechGate({ dropMs = 1500, maxMs = 20000, loudMs = 400, chimeMs = 200 } = {}) {
+// Decides when a clip starts (chime or sustained speech) and ends (1.5s drop / 20s).
+// The noise floor is calibrated on start and then follows the room.
+export function createSpeechGate({ dropMs = 1500, maxMs = 20000, chimeMs = 200, windowMs = 800, calibrateMs = 600 } = {}) {
   let floor = null;
+  let calibration = null; // { since, levels }
   let active = null;
-  let loudSince = null;
+  let recent = [];
   let chime = null;
-  const reset = () => { active = null; loudSince = null; chime = null; };
+  const reset = () => { active = null; recent = []; chime = null; };
   return {
     reset,
+    recalibrate() { floor = null; calibration = null; reset(); },
     push({ level, toneHz = null }, now) {
-      if (floor === null) floor = Math.max(-70, Math.min(level, -45));
+      if (floor === null) {
+        if (level < -95) return null; // mic still warming up (digital silence)
+        calibration ??= { since: now, levels: [] };
+        calibration.levels.push(level);
+        if (now - calibration.since < calibrateMs) return null;
+        // Low percentile: stays on the room noise even if someone is already talking
+        const sorted = calibration.levels.sort((a, b) => a - b);
+        floor = Math.max(-90, Math.min(sorted[Math.floor(sorted.length * 0.1)], -45));
+        calibration = null;
+      }
 
       if (active) {
         active.peak = Math.max(level, active.peak - 0.05);
-        const low = level < Math.max(floor + 6, active.peak - 12, -55);
+        const low = level < Math.max(floor + 5, active.peak - 18, -72);
         active.lowSince = low ? (active.lowSince ?? now) : null;
         const maxed = now - active.start >= maxMs;
         if (!maxed && !(low && now - active.lowSince >= dropMs)) return null;
         const event = { type: 'stop', reason: maxed ? 'max' : 'drop', trigger: active.trigger };
-        floor = Math.max(-70, level); // what is left is background; it must not retrigger
+        floor = Math.max(-90, Math.min(level, -35)); // what is left is background
         reset();
         return event;
       }
 
-      const audible = level > -55 && level > floor + 6;
+      const audible = level > -65 && level > floor + 6;
       if (audible && toneHz) {
         if (!chime || Math.abs(toneHz - chime.hz) > chime.hz * 0.03) chime = { hz: toneHz, since: now };
       } else chime = null;
-      loudSince = level > -50 && level > floor + 12 ? (loudSince ?? now) : null;
 
-      const trigger = chime && now - chime.since >= chimeMs ? 'chime'
-        : loudSince !== null && now - loudSince >= loudMs ? 'loud' : null;
+      // Speech has gaps between syllables: require half of the window to be loud, not all of it
+      recent.push({ t: now, loud: level > -68 && level > floor + 8 });
+      recent = recent.filter((f) => now - f.t <= windowMs);
+      const sustained = now - recent[0].t >= windowMs * 0.8
+        && recent.filter((f) => f.loud).length >= recent.length * 0.5;
+
+      const trigger = chime && now - chime.since >= chimeMs ? 'chime' : sustained ? 'loud' : null;
       if (trigger) {
         active = { start: now, peak: level, lowSince: null, trigger };
         return { type: 'start', trigger };
@@ -143,10 +160,9 @@ export function speakWithBrowser(text, language) {
  * Modes: 'off' | 'listen' (clip gate) | 'street' (clip gate + EV detector).
  */
 export function createAudioEngine({ onClip, onEvWhine, onButton, onError, onState } = {}) {
-  let ctx, bus, micGain, analyser, recordDest, keepAlive, timer, spectrum, samples;
+  let ctx, bus, micGain, analyser, recorder, keepAlive, timer, spectrum, samples;
   let stream = null;
-  let recorder = null;
-  let recordStart = 0;
+  let capture = null; // trigger of the clip being recorded
   let wakeLock = null;
   let wantWakeLock = false;
   let mode = 'off';
@@ -170,8 +186,7 @@ export function createAudioEngine({ onClip, onEvWhine, onButton, onError, onStat
     const sink = ctx.createGain(); // keeps Safari pulling the analyser without audible output
     sink.gain.value = 0;
     analyser.connect(sink).connect(ctx.destination);
-    recordDest = ctx.createMediaStreamDestination();
-    bus.connect(recordDest);
+    recorder = createPcmRecorder(ctx, bus, () => mode !== 'off' && !speaking);
     spectrum = new Float32Array(analyser.frequencyBinCount);
     samples = new Float32Array(analyser.fftSize);
   }
@@ -241,6 +256,7 @@ export function createAudioEngine({ onClip, onEvWhine, onButton, onError, onStat
     stream.source = ctx.createMediaStreamSource(stream);
     stream.source.connect(micGain);
     applyMute();
+    gate.recalibrate();
     return true;
   }
 
@@ -271,29 +287,21 @@ export function createAudioEngine({ onClip, onEvWhine, onButton, onError, onStat
   }
 
   function startClip(trigger) {
-    const mimeType = CLIP_TYPES.find((type) => window.MediaRecorder?.isTypeSupported(type));
-    if (!window.MediaRecorder) return onError?.('no-recorder');
-    const chunks = [];
-    const rec = new MediaRecorder(recordDest.stream, { ...(mimeType && { mimeType }), audioBitsPerSecond: 32000 });
-    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    rec.onstop = () => {
-      const durationMs = performance.now() - recordStart;
-      const blob = new Blob(chunks, { type: rec.mimeType || mimeType });
-      chunks.length = 0;
-      if (!rec.discard && blob.size) onClip?.(blob, { mimeType: blob.type, durationMs, trigger });
-    };
-    recordStart = performance.now();
-    recorder = rec;
-    rec.start();
+    capture = trigger;
+    recorder.start();
     onState?.('capturing');
   }
 
   function endClip(discard = false) {
-    if (!recorder) return;
-    recorder.discard = discard;
-    if (recorder.state !== 'inactive') recorder.stop();
-    recorder = null;
+    const trigger = capture;
+    capture = null;
+    if (!trigger) {
+      if (discard) recorder?.reset();
+      return;
+    }
+    const clip = discard ? recorder.reset() : recorder.stop();
     onState?.('idle');
+    if (clip) onClip?.(clip.blob, { mimeType: clip.blob.type, durationMs: clip.durationMs, trigger });
   }
 
   function resetDetectors() {

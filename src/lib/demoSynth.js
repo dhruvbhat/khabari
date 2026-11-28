@@ -11,6 +11,14 @@ const say = (language, text) => ({ language, text });
 // Each scenario is a list of rounds; each round becomes one captured clip.
 export const SCENARIOS = [
   {
+    id: 'tamil_chennai',
+    label: 'Tamil PA (Chennai)',
+    trainId: 'chennai_express',
+    rounds: [[
+      say('ta', 'பயணிகளின் கவனத்திற்கு. வண்டி எண் 12163 சென்னை எக்ஸ்பிரஸ் நடைமேடை எண் மூன்றுக்கு வருகிறது.'),
+    ]],
+  },
+  {
     id: 'other_train',
     label: 'Other train',
     rounds: [[
@@ -318,6 +326,7 @@ export function createDemoSynth(engine, { onTranscript } = {}) {
 
   return {
     playChime, startCrowd, startMusic, pauseMusic, resumeMusic, stopMusic,
+    get isMusicPlaying() { return !!music?.timer; },
     playEvWhine, startTraffic, stopTraffic, playScenario, stopScenario, stopAll,
   };
 }

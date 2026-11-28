@@ -1,4 +1,4 @@
-// api/stt.js — POST audio (raw body or JSON { audioBase64, mimeType, language }) -> { transcript, language }
+// api/stt.js — POST audio (raw body or JSON { audioBase64, mimeType }) -> { transcript, language }
 // Sarvam primary, Groq Whisper fallback. Audio is never stored.
 
 import { HttpError, postOnly, requireEnv, fetchJson, normalizeLang } from './_lib/http.js';
@@ -25,7 +25,6 @@ async function readAudio(req) {
   let body = req.body;
   let buffer;
   let mimeType = contentType;
-  let language = req.query?.language;
 
   if (contentType.includes('application/json')) {
     body = typeof body === 'string' ? JSON.parse(body) : body || JSON.parse((await readStream(req)).toString() || '{}');
@@ -33,7 +32,6 @@ async function readAudio(req) {
     const dataUrl = raw.match(/^data:([^,]*?);base64,/);
     buffer = Buffer.from(dataUrl ? raw.slice(dataUrl[0].length) : raw, 'base64');
     mimeType = body.mimeType || dataUrl?.[1] || 'audio/webm';
-    language = body.language || language;
   } else {
     buffer = Buffer.isBuffer(body) ? body : await readStream(req);
   }
@@ -44,37 +42,37 @@ async function readAudio(req) {
   // Strip codec params: providers reject 'audio/webm;codecs=opus'
   const type = mimeType.split(';')[0].trim() || 'audio/webm';
   const ext = EXTENSIONS[type.split('/')[1]?.replace('x-', '')] || 'webm';
-  return { blob: new Blob([buffer], { type }), filename: `clip.${ext}`, language: normalizeLang(language) };
+  return { blob: new Blob([buffer], { type }), filename: `clip.${ext}` };
 }
 
-async function sarvam({ blob, filename, language }) {
+// Language is always auto-detected: the PA may not be in the user's language.
+async function sarvam({ blob, filename }) {
   const key = requireEnv('SARVAM_API_KEY');
   const form = new FormData();
   form.append('file', blob, filename);
   form.append('model', SARVAM_MODEL);
-  form.append('language_code', language && language !== 'hinglish' ? `${language}-IN` : 'unknown');
+  form.append('language_code', 'unknown');
   const data = await fetchJson('https://api.sarvam.ai/speech-to-text', {
     method: 'POST',
     headers: { 'api-subscription-key': key },
     body: form,
   });
-  return { transcript: (data.transcript || '').trim(), language: normalizeLang(data.language_code) || language || 'hi' };
+  return { transcript: (data.transcript || '').trim(), language: normalizeLang(data.language_code) };
 }
 
-async function groq({ blob, filename, language }) {
+async function groq({ blob, filename }) {
   const key = requireEnv('GROQ_API_KEY');
   const form = new FormData();
   form.append('file', blob, filename);
   form.append('model', GROQ_MODEL);
   form.append('response_format', 'verbose_json');
   form.append('temperature', '0');
-  if (language && language !== 'hinglish') form.append('language', language);
   const data = await fetchJson('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}` },
     body: form,
   });
-  return { transcript: (data.text || '').trim(), language: normalizeLang(data.language) || language || 'hi' };
+  return { transcript: (data.text || '').trim(), language: normalizeLang(data.language) };
 }
 
 export default postOnly(async (req) => {
@@ -82,7 +80,13 @@ export default postOnly(async (req) => {
   try {
     return await sarvam(audio);
   } catch (err) {
-    console.error(`Sarvam STT failed, using Groq: ${err.message}`);
-    return groq(audio);
+    const info = `model=${SARVAM_MODEL} type=${audio.blob.type} bytes=${audio.blob.size}`;
+    console.error(`[stt] Sarvam failed (${info}): ${err.message}. Falling back to Groq.`);
+    try {
+      return await groq(audio);
+    } catch (fallbackErr) {
+      console.error(`[stt] Groq fallback failed (${info}): ${fallbackErr.message}`);
+      throw fallbackErr;
+    }
   }
 });

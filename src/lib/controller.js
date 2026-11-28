@@ -3,7 +3,7 @@
 
 import { MOCK_TRAINS, findTrainById } from '../data/mockData.js';
 import { createAudioEngine } from './audioEngine.js';
-import { createDemoSynth } from './demoSynth.js';
+import { createDemoSynth, SCENARIOS } from './demoSynth.js';
 import { KhabariFSM, STATES, getListFallback } from './fsm.js';
 import { mentionsTarget, findNextStation, parsePlatformSwitch } from './announcements.js';
 import { say as phrase, normLang } from './phrases.js';
@@ -14,6 +14,8 @@ const SILENCE_MS = 10000;
 const BOARD_PROMPT_MS = 5000;
 const ALERT_MS = 12000;
 const PROBLEM_REPEAT_MS = 60000;
+const LIST_STALE_MS = 60000;
+const USER_LANGS = new Set(['hi', 'mr', 'te', 'en', 'hinglish']);
 const IN_TRAIN = new Set(['train_next_stop', 'train_platform_change', 'off_route']);
 
 const store = (key, value) => {
@@ -27,11 +29,11 @@ const store = (key, value) => {
 export function createController() {
   const fsm = new KhabariFSM();
   const listeners = new Set();
-  let view = { color: 'idle', mode: 'Tap to start', trip: '', alert: '' };
+  let view = { color: 'idle', mode: 'Tap to start', trip: '', alert: '', heard: '', music: false };
 
   let engine = null;
   let demo = null;
-  let language = normLang(store('language'));
+  let userLanguage = normLang(store('language'));
   let epoch = 0;            // bumps on barge-in/restart so stale network results are dropped
   let sayId = 0;
   let asking = false;       // button pressed: next clip is the user, not the PA
@@ -42,6 +44,9 @@ export function createController() {
   let orderIdx = 0;
   let lastProblem = -Infinity;
   let paQueue = Promise.resolve();
+  let silenceAttempt = 0;
+  let musicPref = null;     // drawer toggle; null = automatic
+  let list = { trainId: null, since: 0, read: false };
   const seen = new Set();
   const timers = {};
 
@@ -61,7 +66,7 @@ export function createController() {
     }[fsm.state];
     const train = fsm.state === STATES.STREET_WATCH ? null : fsm.selectedTrain;
     const trip = train ? `${train.name}${station ? ` · next: ${station}` : ''}` : '';
-    view = { ...view, ...patch, color, mode: asking ? 'Listening' : speaking ? `${mode} · speaking` : mode, trip };
+    view = { ...view, ...patch, music: !!demo?.isMusicPlaying, color, mode: asking ? 'Listening' : speaking ? `${mode} · speaking` : mode, trip };
     listeners.forEach((fn) => fn());
   }
 
@@ -83,12 +88,13 @@ export function createController() {
     }
     render({ alert: text });
     demo.pauseMusic();
+    render();
     if (chime) {
       engine.setMode('off'); // our own chime must not be captured
       await demo.playChime();
       if (id !== sayId) return;
     }
-    await engine.speak(text, { language, urgent, local });
+    await engine.speak(text, { language: userLanguage, urgent, local });
     if (id !== sayId) return;
     speaking = false;
     settle();
@@ -98,21 +104,44 @@ export function createController() {
   function settle() {
     if (fsm.state === STATES.ENDED) return shutdown();
     engine.setMode(engineMode());
-    if (fsm.state === STATES.PLATFORM_WATCH) demo.startMusic();
-    else if (fsm.state !== STATES.JOURNEY_WATCH) demo.stopMusic();
-    demo.resumeMusic();
+    applyMusic();
+    trackList();
     armSilence();
     render();
   }
 
+  function applyMusic() {
+    if (musicPref === false) return demo.pauseMusic();
+    if (musicPref || fsm.state === STATES.PLATFORM_WATCH) demo.startMusic();
+    else if (fsm.state !== STATES.JOURNEY_WATCH) demo.stopMusic();
+    demo.resumeMusic();
+  }
+
+  // Restart the staleness clock whenever a different trip starts being watched
+  function trackList() {
+    const trainId = fsm.state === STATES.PLATFORM_WATCH ? fsm.selectedTrain.id : null;
+    if (trainId !== list.trainId) list = { trainId, since: performance.now(), read: false };
+  }
+
+  // No PA about the train for 60s: read the mock list once. A heard PA always overrides it.
+  function checkList() {
+    if (fsm.state !== STATES.PLATFORM_WATCH || list.trainId !== fsm.selectedTrain.id) return;
+    if (speaking || capturing || asking || list.read || fsm.lastAnnouncedState) return;
+    if (performance.now() - list.since < LIST_STALE_MS) return;
+    const { text, trains } = getListFallback(fsm.selectedTrain, userLanguage);
+    list.read = true;
+    if (trains.length) speak(text);
+  }
+
   function armSilence(attempt = 0) {
+    silenceAttempt = attempt;
     clearTimeout(timers.silence);
     if (!expectsAnswer()) return;
     timers.silence = setTimeout(async () => {
       if (capturing || speaking || !expectsAnswer()) return;
       asking = false;
       if (attempt >= 1) return render();
-      await speak(engine.hasMic ? phrase(language, 'silence') : phrase(language, 'micDead'));
+      await speak(engine.hasMic ? phrase(userLanguage, 'silence') : phrase(userLanguage, 'micDead'));
       armSilence(attempt + 1);
     }, SILENCE_MS);
   }
@@ -124,6 +153,7 @@ export function createController() {
     engine.setMode('off');
     engine.stopMic();
     demo.stopAll();
+    musicPref = null;
     render();
   }
 
@@ -132,8 +162,8 @@ export function createController() {
     if (performance.now() - lastProblem < PROBLEM_REPEAT_MS) return;
     lastProblem = performance.now();
     const list = watching() && fsm.selectedTrain && fsm.state !== STATES.STREET_WATCH
-      ? ` ${getListFallback(fsm.selectedTrain, language).text}` : '';
-    speak(phrase(language, 'offline') + list);
+      ? ` ${getListFallback(fsm.selectedTrain, userLanguage).text}` : '';
+    speak(phrase(userLanguage, 'offline') + list);
   }
 
   // ─── Listening ─────────────────────────────────────────────────────────────
@@ -143,26 +173,30 @@ export function createController() {
     let result;
     try {
       result = await transcribe(blob);
-    } catch {
+    } catch (err) {
+      render({ heard: `STT error: ${err.message}` });
       if (started === epoch) problem();
       return;
     }
-    if (started !== epoch || !active()) return;
     const text = (result.transcript || '').trim();
+    render({ heard: `[${result.language || '?'}] ${text || '(empty)'}` });
+    if (started !== epoch || !active()) return;
+    // A noise-only clip is not an answer: keep listening instead of asking again
+    if (!text) return armSilence(silenceAttempt);
     if (direct || fsm.isCommand(text)) handleUser(text, result.language);
-    else if (text) queueAnnouncement(text);
+    else queueAnnouncement(text);
   }
 
   function handleUser(text, detected) {
     // One-word answers are too short to switch the reply language on
-    if (detected && wordCount(text) >= 2) {
-      language = normLang(detected);
-      store('language', language);
+    if (USER_LANGS.has(detected) && wordCount(text) >= 2) {
+      userLanguage = normLang(detected);
+      store('language', userLanguage);
     }
     asking = false;
     const before = fsm.state;
-    const { reply, urgent } = fsm.handleUtterance(text, language);
-    if (before === STATES.CONFIRMING && fsm.state === STATES.PLATFORM_WATCH) store('train', fsm.selectedTrain.id);
+    const { reply, urgent } = fsm.handleUtterance(text, userLanguage);
+    if (before === STATES.CONFIRMING && fsm.state === STATES.PLATFORM_WATCH && !fsm.selectedTrain.dynamic) store('train', fsm.selectedTrain.id);
     if (!fsm.selectedTrain) { seen.clear(); station = null; }
     speak(reply, { urgent });
   }
@@ -181,7 +215,8 @@ export function createController() {
     try {
       result = await extract({
         transcript: text, targetTrain: fsm.selectedTrain.id, mode: fsm.state,
-        lastState: fsm.lastAnnouncedState, mockTrains: MOCK_TRAINS, language,
+        lastState: fsm.lastAnnouncedState, userLanguage,
+        mockTrains: fsm.selectedTrain.dynamic ? [...MOCK_TRAINS, fsm.selectedTrain] : MOCK_TRAINS,
       });
     } catch {
       if (started === epoch) problem();
@@ -205,7 +240,7 @@ export function createController() {
       if (fsm.state !== STATES.PLATFORM_WATCH) return;
       if (speaking || capturing) return armBoardPrompt();
       asking = true;
-      speak(fsm.askBoarded(language).reply);
+      speak(fsm.askBoarded(userLanguage).reply);
     }, BOARD_PROMPT_MS);
   }
 
@@ -219,19 +254,20 @@ export function createController() {
     if (!next) {
       const change = mentionsTarget(text, train) && parsePlatformSwitch(text);
       if (!change) return;
-      const reply = phrase(language, 'platformSwitch', destination, change.platform, change.oldPlatform);
+      const reply = phrase(userLanguage, 'platformSwitch', destination, change.platform, change.oldPlatform);
       fsm.recordAnnouncement({ platform: change.platform, status: 'platform_change' }, reply);
       return speak(reply, { urgent: true });
     }
 
     station = next;
     render();
+    if (!stops.length) return; // unlisted train: no route to compare against
     const index = stops.indexOf(next);
-    if (index < 0) return speak(phrase(language, 'offRoute', destination), { urgent: true });
+    if (index < 0) return speak(phrase(userLanguage, 'offRoute', destination), { urgent: true });
     fsm.currentStopIdx = index;
     const remaining = stops.length - 1 - index;
-    if (remaining === 0) return speak(phrase(language, 'nextStop', destination), { chime: true });
-    if (remaining === 2) return speak(phrase(language, 'stopsLeft', remaining, destination), { chime: true });
+    if (remaining === 0) return speak(phrase(userLanguage, 'nextStop', destination), { chime: true });
+    if (remaining === 2) return speak(phrase(userLanguage, 'stopsLeft', remaining, destination), { chime: true });
   }
 
   // ─── Setup and user actions ────────────────────────────────────────────────
@@ -241,19 +277,25 @@ export function createController() {
       engine = createAudioEngine({
         onClip,
         onEvWhine: () => {
-          const alert = fsm.handleEvAlert(language);
+          const alert = fsm.handleEvAlert(userLanguage);
           // Browser voice: no network round trip, so the warning is immediate
           if (alert) speak(alert.reply, { urgent: true, local: true });
         },
         onButton: () => tap(),
-        onError: (code) => { if (code === 'mic-lost' || code === 'no-recorder') speak(phrase(language, 'micDead'), { urgent: true }); },
+        onError: (code) => { if (code === 'mic-lost') speak(phrase(userLanguage, 'micDead'), { urgent: true }); },
         onState: (state) => {
           capturing = state === 'capturing';
           if (capturing) clearTimeout(timers.silence);
           render();
         },
       });
-      demo = createDemoSynth(engine, { onTranscript: (text) => queueAnnouncement(text) });
+      demo = createDemoSynth(engine, {
+        onTranscript: (text) => {
+          render({ heard: `[script] ${text}` });
+          queueAnnouncement(text);
+        },
+      });
+      setInterval(checkList, 5000);
     }
     engine.unlock();
   }
@@ -272,14 +314,15 @@ export function createController() {
     wake();
     interrupt();
     demo.stopAll();
+    musicPref = null;
     fsm.reset();
     seen.clear();
     station = null;
     asking = false;
     const routine = findTrainById(store('train'));
     const question = routine
-      ? fsm.offer(routine, language, 'routine').reply
-      : phrase(language, 'whereTo');
+      ? fsm.offer(routine, userLanguage, 'routine').reply
+      : phrase(userLanguage, 'whereTo');
     if (!routine) fsm.state = STATES.ONBOARDING;
     render();
     const started = epoch;
@@ -287,7 +330,7 @@ export function createController() {
     if (started !== epoch) return;
     if (chime) await demo.playChime();
     if (started !== epoch) return;
-    speak(micOk ? question : phrase(language, 'micDead'), { urgent: !micOk });
+    speak(micOk ? question : phrase(userLanguage, 'micDead'), { urgent: !micOk });
   }
 
   // Full-screen tap or earphone button: start, or barge in and listen.
@@ -304,7 +347,7 @@ export function createController() {
     if (started !== epoch) return;
     if (!micOk) {
       asking = false;
-      return speak(phrase(language, 'micDead'), { urgent: true });
+      return speak(phrase(userLanguage, 'micDead'), { urgent: true });
     }
     if (navigator.onLine === false) {
       asking = false;
@@ -322,7 +365,7 @@ export function createController() {
     interrupt();
     demo.stopAll();
     asking = false;
-    speak(fsm.end(language).reply);
+    speak(fsm.end(userLanguage).reply);
   }
 
   // Demo PA needs a trip: keep the chosen train, else use Borivali Fast.
@@ -330,7 +373,8 @@ export function createController() {
     wake();
     interrupt();
     asking = false;
-    const train = fsm.selectedTrain || findTrainById('borivali_fast');
+    const { trainId } = SCENARIOS.find((s) => s.id === id);
+    const train = trainId ? findTrainById(trainId) : fsm.selectedTrain || findTrainById('borivali_fast');
     const inTrain = IN_TRAIN.has(id);
     if (!inTrain) fsm.watch(train);
     else if (fsm.state !== STATES.JOURNEY_WATCH) { fsm.watch(train); fsm.board(); }
@@ -342,7 +386,7 @@ export function createController() {
     wake();
     interrupt();
     asking = false;
-    if (fsm.state !== STATES.STREET_WATCH) fsm.enterStreet(language);
+    if (fsm.state !== STATES.STREET_WATCH) fsm.enterStreet(userLanguage);
     fsm.pendingOrder = null;
     settle();
   }
@@ -365,10 +409,17 @@ export function createController() {
 
   async function newOrder() {
     ensureStreet();
-    const order = fsm.handleNewOrder(orderIdx++, language);
+    const order = fsm.handleNewOrder(orderIdx++, userLanguage);
     const started = epoch;
     await engine.startMic();
     if (started === epoch) speak(order.reply, { chime: true });
+  }
+
+  function toggleMusic() {
+    wake();
+    musicPref = !demo.isMusicPlaying;
+    applyMusic();
+    render();
   }
 
   const onOffline = () => { if (active()) { lastProblem = -Infinity; problem(); } };
@@ -387,5 +438,6 @@ export function createController() {
     playEv,
     toggleTraffic,
     newOrder,
+    toggleMusic,
   };
 }
