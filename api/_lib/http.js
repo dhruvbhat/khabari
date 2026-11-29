@@ -17,16 +17,21 @@ export function postOnly(handler) {
     try {
       return res.status(200).json(await handler(req));
     } catch (err) {
-      const status = err instanceof HttpError ? err.status : 502;
+      const known = err instanceof HttpError;
+      const status = known ? err.status : 502;
       console.error(err.message);
-      return res.status(status).json({ error: status < 500 ? err.message : 'Upstream service failed' });
+      return res.status(status).json({ error: known ? err.message : 'Upstream service failed' });
     }
   };
 }
 
 export function requireEnv(name) {
   const value = process.env[name];
-  if (!value) throw new HttpError(500, `${name} is not set`);
+  if (!value) {
+    console.warn(`${name} is not set`);
+    // 503, not 500: running without keys is supported
+    throw new HttpError(503, 'API key not set — running in local fallback mode');
+  }
   return value;
 }
 

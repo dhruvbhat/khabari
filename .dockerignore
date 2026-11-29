@@ -1,0 +1,11 @@
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!server.js
+!public
+!src
+!api
+**/.env*
+**/.DS_Store

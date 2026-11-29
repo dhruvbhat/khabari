@@ -1,0 +1,10 @@
+services:
+  khabari:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Optional: taken from your shell or a .env file, empty otherwise
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+    restart: unless-stopped

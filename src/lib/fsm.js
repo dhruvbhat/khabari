@@ -185,7 +185,7 @@ export function getListFallback(targetTrain, language = 'hi') {
   return { text: `${say(language, 'listPrefix')} ${lines.join('; ')}.`, trains };
 }
 
-// ─── Commands (BLUEPRINT §10) ────────────────────────────────────────────────
+// ─── Commands────────────────────────────────────────────────
 const COMMANDS = {
   repeat: /kya bola|kya hua|dobara bolo|repeat|phir se bolo|what did (you|they) say|क्या बोला|क्या हुआ|दोबारा|फिर से बोलो|काय म्हण|काय झाल|पुन्हा सांगा|ఏమన్నారు|ఏమి చెప్పారు|మళ్ళీ చెప్పు/i,
   platform: /kaun\s*sa platform|platform kya|which platform|what platform|platform batao|कौन\s*सा प्ल|प्लेटफ़?ॉर्म क्या|कोणत(ा|्या) (प्लॅटफॉर्म|फलाट)|कुठला (प्लॅटफॉर्म|फलाट)|ఏ ప్లాట్/i,

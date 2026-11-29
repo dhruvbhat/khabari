@@ -291,7 +291,7 @@ export const MOCK_TRAINS = [
   }
 ];
 
-// Mock delivery orders for Street/Rider mode (Arjun persona)
+// Mock delivery orders for Street/Rider mode
 export const MOCK_ORDERS = [
   {
     id: "order_001",

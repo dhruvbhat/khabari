@@ -28,3 +28,11 @@ dist-ssr
 api_key/
 packages/
 *.dmg
+!.env.example
+
+# Local working notes and tooling
+.claude/
+CLAUDE.md
+SESSION.md
+BLUEPRINT.md
+scripts/
